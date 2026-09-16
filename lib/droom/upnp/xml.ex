@@ -127,7 +127,6 @@ defmodule Droom.UPnP.XML do
   end
 
   defp element_children({_, _, children}), do: children
-  defp element_children(_), do: []
 
   defp element?({_, _, _}), do: true
   defp element?(_), do: false
