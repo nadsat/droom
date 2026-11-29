@@ -2,7 +2,7 @@ defmodule Droom.HEOSTest do
   use ExUnit.Case, async: false
 
   alias Droom.HEOS
-  alias Droom.Test.{MockHEOS, MockHEOSResponder}
+  alias Droom.Test.{MockHEOS, MockHEOSPlayMode, MockHEOSResponder, MockUPnP}
 
   setup do
     {:ok, fake} = MockHEOS.start_link()
@@ -55,6 +55,89 @@ defmodule Droom.HEOSTest do
              "heos://player/volume_up?pid=1",
              "heos://player/volume_down?pid=1"
            ]
+  end
+
+  test "next and prev skip tracks", %{fake: fake, conn: conn} do
+    assert HEOS.next(conn, 1) == :ok
+    assert HEOS.prev(conn, 1) == :ok
+    assert HEOS.previous(conn, 1) == :ok
+
+    assert commands(fake) == [
+             "heos://player/play_next?pid=1",
+             "heos://player/play_previous?pid=1",
+             "heos://player/play_previous?pid=1"
+           ]
+  end
+
+  test "get_play_mode and set_play_mode", %{fake: fake, conn: conn} do
+    assert HEOS.get_play_mode(conn, 1) == :ok
+    assert HEOS.set_play_mode(conn, 1, "on_one", "on") == :ok
+    assert HEOS.set_play_mode(conn, 1, "off", "off") == :ok
+
+    assert commands(fake) == [
+             "heos://player/get_play_mode?pid=1",
+             "heos://player/set_play_mode?pid=1&repeat=on_one&shuffle=on",
+             "heos://player/set_play_mode?pid=1&repeat=off&shuffle=off"
+           ]
+  end
+
+  test "set_shuffle_mode keeps current repeat", %{fake: fake, conn: conn} do
+    assert HEOS.set_shuffle_mode(conn, 1, "on") == :ok
+
+    assert commands(fake) == [
+             "heos://player/get_play_mode?pid=1",
+             "heos://player/set_play_mode?pid=1&repeat=off&shuffle=on"
+           ]
+  end
+
+  test "set_shuffle_mode preserves the repeat mode reported by the speaker" do
+    {:ok, fake} = MockHEOSPlayMode.start_link(repeat: "on_all", shuffle: "off")
+    {:ok, conn} = HEOS.connect(MockHEOSPlayMode.host(fake), port: MockHEOSPlayMode.port(fake))
+
+    assert {:ok, %{"repeat" => "on_all", "shuffle" => "off"}} = HEOS.get_play_mode(conn, 1)
+    assert HEOS.set_shuffle_mode(conn, 1, "on") == :ok
+
+    assert MockHEOSPlayMode.commands(fake) == [
+             "heos://player/get_play_mode?pid=1",
+             "heos://player/get_play_mode?pid=1",
+             "heos://player/set_play_mode?pid=1&repeat=on_all&shuffle=on"
+           ]
+  end
+
+  test "set_play_mode rejects invalid modes", %{conn: conn} do
+    assert_raise FunctionClauseError, fn -> HEOS.set_play_mode(conn, 1, "sometimes", "on") end
+    assert_raise FunctionClauseError, fn -> HEOS.set_play_mode(conn, 1, "off", "maybe") end
+    assert_raise FunctionClauseError, fn -> HEOS.set_shuffle_mode(conn, 1, "maybe") end
+  end
+
+  test "seek issues a UPnP REL_TIME seek on AVTransport", %{fake: _fake} do
+    {:ok, upnp_fake} = MockUPnP.start_link()
+    {:ok, upnp} = Droom.UPnP.connect(MockUPnP.description_url(upnp_fake))
+
+    assert HEOS.seek(upnp, 83) == :ok
+    assert HEOS.seek(upnp, 90.7) == :ok
+    assert HEOS.seek(upnp, 3600 + 83) == :ok
+    assert HEOS.seek(upnp, -5) == :ok
+
+    targets =
+      upnp_fake
+      |> MockUPnP.requests()
+      |> Enum.filter(&(&1.method == "POST"))
+      |> Enum.map(fn request ->
+        [_, target] = Regex.run(~r|<Target>([^<]*)</Target>|, request.body)
+        target
+      end)
+
+    assert targets == ["0:01:23", "0:01:31", "1:01:23", "0:00:00"]
+
+    assert Enum.all?(MockUPnP.requests(upnp_fake), fn request ->
+             request.method != "POST" or request.headers["soapaction"] =~ "#Seek"
+           end)
+  end
+
+  test "volume alias sets volume", %{fake: fake, conn: conn} do
+    assert HEOS.volume(conn, 1, 25) == :ok
+    assert commands(fake) == ["heos://player/set_volume?level=25&pid=1"]
   end
 
   test "mute get and set", %{fake: fake, conn: conn} do

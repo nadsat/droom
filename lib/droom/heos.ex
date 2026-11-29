@@ -18,6 +18,9 @@ defmodule Droom.HEOS do
       {:ok, [player | _]} = Droom.HEOS.get_players(conn)
 
       Droom.HEOS.play(conn, player["pid"])
+      Droom.HEOS.next(conn, player["pid"])
+      Droom.HEOS.set_shuffle_mode(conn, player["pid"], "on")
+      Droom.HEOS.volume(conn, player["pid"], 30)
       {:ok, %{"level" => level}} = Droom.HEOS.get_volume(conn, player["pid"])
   """
 
@@ -26,6 +29,9 @@ defmodule Droom.HEOS do
 
   @port 1255
   @search_target "urn:schemas-denon-com:device:ACT-Denon:1"
+
+  @repeat_modes ["on_all", "on_one", "off"]
+  @shuffle_modes ["on", "off"]
 
   @type result :: Connection.result()
 
@@ -128,6 +134,78 @@ defmodule Droom.HEOS do
   @spec toggle_play_pause(GenServer.server(), term()) :: result()
   def toggle_play_pause(conn, pid), do: call(conn, "player/toggle_play_pause", %{"pid" => pid})
 
+  @doc "Skips to the next track on a player."
+  @spec next(GenServer.server(), term()) :: result()
+  def next(conn, pid), do: call(conn, "player/play_next", %{"pid" => pid})
+
+  @doc "Skips to the previous track on a player."
+  @spec previous(GenServer.server(), term()) :: result()
+  def previous(conn, pid), do: call(conn, "player/play_previous", %{"pid" => pid})
+
+  @doc "Alias for `previous/2`."
+  @spec prev(GenServer.server(), term()) :: result()
+  def prev(conn, pid), do: previous(conn, pid)
+
+  @doc """
+  Seeks to `seconds` within the current track on a player.
+
+  The HEOS CLI protocol has no seek command; seeking is done over UPnP
+  AVTransport on the same speaker. `upnp_conn` is a `Droom.UPnP.Connection`
+  for the speaker's AVTransport service (see `Droom.UPnP.connect/2`), not a
+  HEOS CLI connection. `seconds` is the target position in seconds (integer
+  or float; negatives are treated as `0`). Returns
+  `{:error, {:upnp_error, code, description}}` on failure; not every source
+  supports seeking.
+  """
+  @spec seek(GenServer.server(), number()) :: Droom.UPnP.Connection.result()
+  def seek(upnp_conn, seconds) when is_number(seconds) do
+    Droom.UPnP.AVTransport.seek(upnp_conn, "REL_TIME", format_rel_time(seconds))
+  end
+
+  @doc """
+  Returns the repeat/shuffle play mode of a player, e.g.
+  `{:ok, %{"repeat" => "off", "shuffle" => "off"}}`. Repeat is `on_all`,
+  `on_one` or `off`; shuffle is `on` or `off`.
+  """
+  @spec get_play_mode(GenServer.server(), term()) :: result()
+  def get_play_mode(conn, pid), do: call(conn, "player/get_play_mode", %{"pid" => pid})
+
+  @doc """
+  Sets the repeat and shuffle mode of a player.
+
+  `repeat` is `on_all`, `on_one` or `off`; `shuffle` is `on` or `off`.
+  """
+  @spec set_play_mode(GenServer.server(), term(), String.t(), String.t()) :: result()
+  def set_play_mode(conn, pid, repeat, shuffle)
+      when repeat in @repeat_modes and shuffle in @shuffle_modes do
+    call(conn, "player/set_play_mode", %{
+      "pid" => pid,
+      "repeat" => repeat,
+      "shuffle" => shuffle
+    })
+  end
+
+  @doc """
+  Sets shuffle mode (`on` or `off`) of a player, keeping its current
+  repeat mode. Use `set_play_mode/4` to set both at once.
+  """
+  @spec set_shuffle_mode(GenServer.server(), term(), String.t()) :: result()
+  def set_shuffle_mode(conn, pid, shuffle) when shuffle in @shuffle_modes do
+    case get_play_mode(conn, pid) do
+      {:ok, mode} when is_map(mode) ->
+        set_play_mode(conn, pid, Map.get(mode, "repeat") || "off", shuffle)
+
+      {:ok, _other} ->
+        set_play_mode(conn, pid, "off", shuffle)
+
+      :ok ->
+        set_play_mode(conn, pid, "off", shuffle)
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
   @doc "Returns the current volume of a player (`0`..`100`)."
   @spec get_volume(GenServer.server(), term()) :: result()
   def get_volume(conn, pid), do: call(conn, "player/get_volume", %{"pid" => pid})
@@ -137,6 +215,10 @@ defmodule Droom.HEOS do
   def set_volume(conn, pid, level) when is_integer(level) do
     call(conn, "player/set_volume", %{"pid" => pid, "level" => level})
   end
+
+  @doc "Alias for `set_volume/3`."
+  @spec volume(GenServer.server(), term(), non_neg_integer()) :: result()
+  def volume(conn, pid, level), do: set_volume(conn, pid, level)
 
   @doc "Raises the volume of a player by one step."
   @spec volume_up(GenServer.server(), term()) :: result()
@@ -187,6 +269,18 @@ defmodule Droom.HEOS do
   @spec get_container_info(GenServer.server(), Integer.t(), String.t()) :: result()
   def get_container_info(conn, service_id, container_id),
     do: call(conn, "browse/browse", %{"sid" => service_id, "cid" => container_id})
+
+  # Formats a number of seconds as UPnP REL_TIME ("H:MM:SS"); negatives clamp to zero.
+  defp format_rel_time(seconds) do
+    total = seconds |> round() |> max(0)
+    hours = div(total, 3600)
+    minutes = total |> rem(3600) |> div(60)
+    secs = rem(total, 60)
+
+    Enum.join([Integer.to_string(hours), pad_two(minutes), pad_two(secs)], ":")
+  end
+
+  defp pad_two(number), do: String.pad_leading(Integer.to_string(number), 2, "0")
 
   defp start_connection(opts) do
     case Process.whereis(Droom.HEOSSupervisor) do

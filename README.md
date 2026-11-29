@@ -28,9 +28,14 @@ Commands available on `Droom.HEOS`:
 
   * players — `get_players/1`, `get_player_info/2`, `get_play_state/2`,
     `set_play_state/3`, `play/2`, `pause/2`, `stop/2`, `toggle_play_pause/2`,
-    `get_now_playing_media/2`, `get_queue/2`, `play_queue/3`
-  * volume — `get_volume/2`, `set_volume/3`, `volume_up/2`, `volume_down/2`,
-    `get_mute/2`, `set_mute/3`
+    `next/2`, `prev/2`, `previous/2`, `get_now_playing_media/2`, `get_queue/2`,
+    `play_queue/3`
+  * shuffle/repeat — `get_play_mode/2`, `set_play_mode/4`, `set_shuffle_mode/3`
+  * seek — `seek/2` (the HEOS CLI has no seek; seeks over UPnP AVTransport
+    `REL_TIME` on a `Droom.UPnP.Connection` to the same speaker; not all
+    sources support seeking)
+  * volume — `get_volume/2`, `set_volume/3`, `volume/3`, `volume_up/2`,
+    `volume_down/2`, `get_mute/2`, `set_mute/3`
   * groups — `get_groups/1`
   * system — `heart_beat/1`, `register_for_change_events/1`,
     `reconnect/1`, `close/1`
