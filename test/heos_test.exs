@@ -182,13 +182,71 @@ defmodule Droom.HEOSTest do
     assert container["type"] == "station"
   end
 
-  test "broadcasts events after register_for_change_events", %{conn: conn} do
+  test "broadcasts events after register_for_change_events", %{fake: fake, conn: conn} do
     HEOS.subscribe()
     assert HEOS.register_for_change_events(conn) == :ok
 
     assert_receive {:heos_event, "event/player_state_changed", %{"pid" => "1"},
                     %{"state" => "play"}},
                    1_000
+
+    assert List.last(commands(fake)) ==
+             "heos://system/register_for_change_events?enable=on"
+  end
+
+  test "subscribe_progress subscribes and enables change events", %{fake: fake, conn: conn} do
+    assert HEOS.subscribe_progress(conn) == :ok
+
+    assert_receive {:heos_event, "event/player_now_playing_progress", params, _payload}, 1_000
+
+    assert HEOS.parse_progress_event(
+             {:heos_event, "event/player_now_playing_progress", params, nil}
+           ) == {:ok, %{pid: 1, position: 42_000, duration: 200_000}}
+
+    assert List.last(commands(fake)) ==
+             "heos://system/register_for_change_events?enable=on"
+  end
+
+  test "parse_progress_event normalizes progress events" do
+    event =
+      {:heos_event, "event/player_now_playing_progress",
+       %{"pid" => "-1025465210", "cur_pos" => "278000", "duration" => "9361000"}, nil}
+
+    assert HEOS.parse_progress_event(event) ==
+             {:ok, %{pid: -1_025_465_210, position: 278_000, duration: 9_361_000}}
+  end
+
+  test "parse_progress_event keeps non-numeric pids and ignores other events" do
+    event =
+      {:heos_event, "event/player_now_playing_progress",
+       %{"pid" => "group:1", "cur_pos" => "0", "duration" => "0"}, nil}
+
+    assert HEOS.parse_progress_event(event) ==
+             {:ok, %{pid: "group:1", position: 0, duration: 0}}
+
+    assert HEOS.parse_progress_event(
+             {:heos_event, "event/player_state_changed", %{"pid" => "1"}, nil}
+           ) == :error
+
+    assert HEOS.parse_progress_event(:not_an_event) == :error
+  end
+
+  test "parse_progress_event rejects missing or malformed values" do
+    assert HEOS.parse_progress_event(
+             {:heos_event, "event/player_now_playing_progress", %{"pid" => "1"}, nil}
+           ) == :error
+
+    assert HEOS.parse_progress_event(
+             {:heos_event, "event/player_now_playing_progress",
+              %{"pid" => "1", "cur_pos" => "soon", "duration" => "200000"}, nil}
+           ) == :error
+  end
+
+  test "get_progress polls UPnP position info" do
+    {:ok, upnp_fake} = MockUPnP.start_link()
+    {:ok, upnp} = Droom.UPnP.connect(MockUPnP.description_url(upnp_fake))
+
+    assert HEOS.get_progress(upnp) == {:ok, %{position: 42_000, duration: 200_000}}
   end
 
   test "reconnects after a dropped connection" do

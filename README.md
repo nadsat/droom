@@ -31,17 +31,19 @@ Commands available on `Droom.HEOS`:
     `next/2`, `prev/2`, `previous/2`, `get_now_playing_media/2`, `get_queue/2`,
     `play_queue/3`
   * shuffle/repeat — `get_play_mode/2`, `set_play_mode/4`, `set_shuffle_mode/3`
+  * progress — `subscribe_progress/1`, `parse_progress_event/1`,
+    `get_progress/1` (UPnP polling fallback)
   * seek — `seek/2` (the HEOS CLI has no seek; seeks over UPnP AVTransport
     `REL_TIME` on a `Droom.UPnP.Connection` to the same speaker; not all
     sources support seeking)
   * volume — `get_volume/2`, `set_volume/3`, `volume/3`, `volume_up/2`,
     `volume_down/2`, `get_mute/2`, `set_mute/3`
   * groups — `get_groups/1`
-  * system — `heart_beat/1`, `register_for_change_events/1`,
+  * system — `heart_beat/1`, `register_for_change_events/2`,
     `reconnect/1`, `close/1`
 
 Change events are broadcast on the `:heos` topic after
-`register_for_change_events/1`; subscribe with `Droom.HEOS.subscribe/0`.
+`register_for_change_events/2`; subscribe with `Droom.HEOS.subscribe/0`.
 
 
 ### Key behaviors:
@@ -82,6 +84,44 @@ Droom.UPnP.RenderingControl.set_volume(conn, 30)
 Droom.HEOS.play(conn, player["pid"])
 {:ok, %{"level" => volume}} = Droom.HEOS.get_volume(conn, player["pid"])
 ```
+
+### Progress and seeking
+
+The HEOS CLI has no "get position" command. Progress is pushed as
+`event/player_now_playing_progress` after change events are enabled;
+`subscribe_progress/1` does both and `parse_progress_event/1` normalizes the
+event into milliseconds:
+
+```elixir
+:ok = Droom.HEOS.subscribe_progress(conn)
+
+receive do
+  {:heos_event, "event/player_now_playing_progress", _params, _payload} = event ->
+    {:ok, %{pid: pid, position: position, duration: duration}} =
+      Droom.HEOS.parse_progress_event(event)
+
+    # position/duration are milliseconds; duration is 0 for live streams.
+    IO.inspect({pid, position, duration})
+end
+```
+
+Track metadata comes from `get_now_playing_media/2`; `event/player_state_changed`
+and `event/player_now_playing_changed` tell you when to pause the bar or reset
+it.
+
+For a polling fallback (or a non-HEOS renderer), use UPnP on the same speaker.
+Both `get_progress/1` and `seek/2` take a `Droom.UPnP.Connection`, not a HEOS
+CLI connection:
+
+```elixir
+{:ok, upnp} = Droom.UPnP.connect(device)
+
+{:ok, %{position: position, duration: duration}} = Droom.HEOS.get_progress(upnp)
+Droom.HEOS.seek(upnp, 83)
+```
+
+`get_progress/1` returns `nil` for values the renderer omits or reports as
+`NOT_IMPLEMENTED`; `seek/2` is only supported by sources that can seek.
 
 ## Continuous discovery
 

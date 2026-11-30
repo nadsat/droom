@@ -93,13 +93,36 @@ defmodule Droom.HEOS do
   @spec unsubscribe() :: :ok | {:error, term()}
   def unsubscribe, do: Droom.UPnP.unsubscribe(:heos)
 
+  @doc """
+  Subscribes the calling process to HEOS events and enables change events.
+
+  A convenience for progress displays: after this call the speaker pushes
+  `event/player_now_playing_progress` messages, which
+  `parse_progress_event/1` turns into position and duration values. See
+  `subscribe/0` and `register_for_change_events/2`.
+  """
+  @spec subscribe_progress(GenServer.server()) :: :ok | {:error, term()}
+  def subscribe_progress(conn) do
+    with :ok <- subscribe(),
+         :ok <- enable_change_events(conn) do
+      :ok
+    end
+  end
+
   @doc "Asks the speaker to confirm the connection is still alive."
   @spec heart_beat(GenServer.server()) :: result()
   def heart_beat(conn), do: call(conn, "system/heart_beat")
 
-  @doc "Starts receiving change events from the speaker."
-  @spec register_for_change_events(GenServer.server()) :: result()
-  def register_for_change_events(conn), do: call(conn, "system/register_for_change_events")
+  @doc """
+  Starts or stops receiving change events from the speaker.
+
+  `enable` is `"on"` (the default) or `"off"`. The speaker only sends
+  `event/...` messages after change events have been enabled.
+  """
+  @spec register_for_change_events(GenServer.server(), String.t()) :: result()
+  def register_for_change_events(conn, enable \\ "on") when enable in ["on", "off"] do
+    call(conn, "system/register_for_change_events", %{"enable" => enable})
+  end
 
   @doc "Returns all players in the system."
   @spec get_players(GenServer.server()) :: result()
@@ -243,6 +266,62 @@ defmodule Droom.HEOS do
   def get_now_playing_media(conn, pid),
     do: call(conn, "player/get_now_playing_media", %{"pid" => pid})
 
+  @doc """
+  Normalizes an `event/player_now_playing_progress` event.
+
+  Takes an event tuple as broadcast on the `:heos` topic:
+
+      {:heos_event, "event/player_now_playing_progress", params, payload}
+
+  and returns `{:ok, %{pid: pid, position: position_ms, duration: duration_ms}}`
+  with integer millisecond values, or `:error` for any other message. `pid` is
+  normalized to an integer when the speaker reports one. `duration` is `0` for
+  sources that do not report a length (for example live streams).
+  """
+  @spec parse_progress_event(term()) ::
+          {:ok, %{pid: term(), position: non_neg_integer(), duration: non_neg_integer()}}
+          | :error
+  def parse_progress_event({:heos_event, "event/player_now_playing_progress", params, _payload})
+      when is_map(params) do
+    with {:ok, position} <- parse_milliseconds(Map.get(params, "cur_pos")),
+         {:ok, duration} <- parse_milliseconds(Map.get(params, "duration")) do
+      {:ok, %{pid: normalize_pid(Map.get(params, "pid")), position: position, duration: duration}}
+    end
+  end
+
+  def parse_progress_event(_event), do: :error
+
+  @doc """
+  Returns the playback position from a UPnP renderer.
+
+  The HEOS CLI has no "get position" command; position is only pushed as
+  `event/player_now_playing_progress`. This polls the speaker's UPnP
+  AVTransport service instead, which is useful as a fallback when progress
+  events are missing (and also works for non-HEOS renderers). `upnp_conn` is a
+  `Droom.UPnP.Connection` (see `Droom.UPnP.connect/2`), not a HEOS CLI
+  connection.
+
+  Returns `{:ok, %{position: position_ms, duration: duration_ms}}`; a value is
+  `nil` when the renderer omits it or reports `NOT_IMPLEMENTED`. SOAP failures
+  are returned as `{:error, {:upnp_error, code, description}}`.
+  """
+  @spec get_progress(GenServer.server()) ::
+          {:ok, %{position: non_neg_integer() | nil, duration: non_neg_integer() | nil}}
+          | Droom.UPnP.Connection.result()
+  def get_progress(upnp_conn) do
+    case Droom.UPnP.AVTransport.get_position_info(upnp_conn) do
+      {:ok, info} ->
+        {:ok,
+         %{
+           position: parse_upnp_time(Map.get(info, "RelTime")),
+           duration: parse_upnp_time(Map.get(info, "TrackDuration"))
+         }}
+
+      other ->
+        other
+    end
+  end
+
   @doc "Returns the queue of a player."
   @spec get_queue(GenServer.server(), term()) :: result()
   def get_queue(conn, pid), do: call(conn, "player/get_queue", %{"pid" => pid})
@@ -281,6 +360,58 @@ defmodule Droom.HEOS do
   end
 
   defp pad_two(number), do: String.pad_leading(Integer.to_string(number), 2, "0")
+
+  defp enable_change_events(conn) do
+    case register_for_change_events(conn) do
+      :ok -> :ok
+      {:ok, _params} -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp parse_milliseconds(value) do
+    case parse_integer(value) do
+      {:ok, ms} when ms >= 0 -> {:ok, ms}
+      _ -> :error
+    end
+  end
+
+  defp parse_integer(nil), do: :error
+  defp parse_integer(value) when is_integer(value), do: {:ok, value}
+
+  defp parse_integer(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {int, ""} -> {:ok, int}
+      _ -> :error
+    end
+  end
+
+  defp parse_integer(_value), do: :error
+
+  defp normalize_pid(nil), do: nil
+
+  defp normalize_pid(pid) when is_binary(pid) do
+    case Integer.parse(pid) do
+      {int, ""} -> int
+      _ -> pid
+    end
+  end
+
+  defp normalize_pid(pid), do: pid
+
+  # Parses a UPnP time ("H:MM:SS" or "H:MM:SS.mmm") into milliseconds.
+  defp parse_upnp_time(value) when is_binary(value) do
+    with [hours, minutes, seconds] <- String.split(value, ":"),
+         {hours, ""} <- Integer.parse(hours),
+         {minutes, ""} <- Integer.parse(minutes),
+         {seconds, ""} <- Float.parse(seconds) do
+      max(hours, 0) * 3_600_000 + max(minutes, 0) * 60_000 + round(seconds * 1000)
+    else
+      _ -> nil
+    end
+  end
+
+  defp parse_upnp_time(_value), do: nil
 
   defp start_connection(opts) do
     case Process.whereis(Droom.HEOSSupervisor) do

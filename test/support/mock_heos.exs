@@ -97,6 +97,7 @@ defmodule Droom.Test.MockHEOS do
 
         if path == "system/register_for_change_events" do
           :gen_tcp.send(socket, event_message())
+          :gen_tcp.send(socket, progress_event())
         end
 
         if command == opts.drop_after, do: :gen_tcp.close(socket)
@@ -169,6 +170,15 @@ defmodule Droom.Test.MockHEOS do
     encode(%{
       "heos" => %{"command" => "event/player_state_changed", "message" => "pid=1"},
       "payload" => %{"pid" => 1, "state" => "play"}
+    })
+  end
+
+  defp progress_event do
+    encode(%{
+      "heos" => %{
+        "command" => "event/player_now_playing_progress",
+        "message" => "pid=1&cur_pos=42000&duration=200000"
+      }
     })
   end
 
