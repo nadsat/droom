@@ -158,6 +158,80 @@ defmodule Droom.HEOSTest do
     assert group["name"] == "Whole House"
   end
 
+  test "adds containers and tracks to the queue", %{fake: fake, conn: conn} do
+    assert HEOS.add_to_queue(conn, 1, 1025, "pl-1") == :ok
+    assert HEOS.add_playlist_to_queue(conn, 1, "pl-2") == :ok
+    assert HEOS.add_to_queue(conn, 1, 5, "Artist/All", :play_next) == :ok
+
+    assert HEOS.add_track_to_queue(conn, 1, 8, "Artists/All", "song-1") == :ok
+
+    assert HEOS.add_track_to_queue(conn, 1, 8, "Artists/All", "song-1", :replace_and_play) ==
+             :ok
+
+    assert commands(fake) == [
+             "heos://browse/add_to_queue?aid=3&cid=pl-1&pid=1&sid=1025",
+             "heos://browse/add_to_queue?aid=3&cid=pl-2&pid=1&sid=1025",
+             "heos://browse/add_to_queue?aid=2&cid=Artist/All&pid=1&sid=5",
+             "heos://browse/add_to_queue?aid=3&cid=Artists/All&mid=song-1&pid=1&sid=8",
+             "heos://browse/add_to_queue?aid=4&cid=Artists/All&mid=song-1&pid=1&sid=8"
+           ]
+  end
+
+  test "remove_from_queue accepts one id, a list, and a comma-separated string", %{
+    fake: fake,
+    conn: conn
+  } do
+    assert HEOS.remove_from_queue(conn, 1, 4) == :ok
+    assert HEOS.remove_from_queue(conn, 1, [5, 6]) == :ok
+    assert HEOS.remove_from_queue(conn, 1, "7,8") == :ok
+
+    assert commands(fake) == [
+             "heos://player/remove_from_queue?pid=1&qid=4",
+             "heos://player/remove_from_queue?pid=1&qid=5,6",
+             "heos://player/remove_from_queue?pid=1&qid=7,8"
+           ]
+  end
+
+  test "clear_queue and save_queue", %{fake: fake, conn: conn} do
+    assert HEOS.clear_queue(conn, 1) == :ok
+    assert HEOS.save_queue(conn, 1, "Road Trip") == :ok
+
+    assert commands(fake) == [
+             "heos://player/clear_queue?pid=1",
+             "heos://player/save_queue?name=Road Trip&pid=1"
+           ]
+  end
+
+  test "playlist helpers list, browse, rename, and delete", %{fake: fake, conn: conn} do
+    assert {:ok, [playlist | _]} = HEOS.get_playlists(conn)
+    assert playlist["name"] == "Road Trip"
+    assert playlist["cid"] == "pl-1"
+
+    assert {:ok, [track | _]} = HEOS.get_playlist(conn, "pl-1")
+    assert track["name"] == "Test Song"
+    assert track["mid"] == "song-1"
+
+    assert HEOS.rename_playlist(conn, "pl-1", "Road Trip 2") == :ok
+    assert HEOS.delete_playlist(conn, "pl-1") == :ok
+
+    assert commands(fake) == [
+             "heos://browse/browse?sid=1025",
+             "heos://browse/browse?cid=pl-1&sid=1025",
+             "heos://browse/rename_playlist?cid=pl-1&name=Road Trip 2&sid=1025",
+             "heos://browse/delete_playlist?cid=pl-1&sid=1025"
+           ]
+  end
+
+  test "queue helpers reject unknown add criteria", %{conn: conn} do
+    assert_raise FunctionClauseError, fn ->
+      apply(HEOS, :add_to_queue, [conn, 1, 5, "x", :sometimes])
+    end
+
+    assert_raise FunctionClauseError, fn ->
+      apply(HEOS, :add_track_to_queue, [conn, 1, 5, "x", "y", :sometimes])
+    end
+  end
+
   test "surfaces HEOS errors" do
     {:ok, fake} = MockHEOS.start_link(fail: ["player/set_volume"])
     {:ok, conn} = HEOS.connect(MockHEOS.host(fake), port: MockHEOS.port(fake))

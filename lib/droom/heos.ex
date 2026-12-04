@@ -29,11 +29,15 @@ defmodule Droom.HEOS do
 
   @port 1255
   @search_target "urn:schemas-denon-com:device:ACT-Denon:1"
+  @playlists_source_id 1025
 
   @repeat_modes ["on_all", "on_one", "off"]
   @shuffle_modes ["on", "off"]
+  @add_criteria [:play_now, :play_next, :add_to_end, :replace_and_play]
+  @add_criteria_ids %{play_now: 1, play_next: 2, add_to_end: 3, replace_and_play: 4}
 
   @type result :: Connection.result()
+  @type add_criteria :: :play_now | :play_next | :add_to_end | :replace_and_play
 
   @doc """
   Discovers HEOS speakers via SSDP. See `Droom.UPnP.discover/1` for the
@@ -331,6 +335,142 @@ defmodule Droom.HEOS do
   def play_queue(conn, pid, qid),
     do: call(conn, "player/play_queue", %{"pid" => pid, "qid" => qid})
 
+  @doc """
+  Adds a container (album, playlist, folder, ...) to a player's queue.
+
+  `source_id` and `container_id` are the `sid` and `cid` values returned when
+  browsing the container. `action` controls where HEOS puts it:
+
+    * `:play_now` — add it and start playing it immediately
+    * `:play_next` — insert it after the currently playing item
+    * `:add_to_end` (default) — append it to the end of the queue
+    * `:replace_and_play` — clear the queue, add it and start playing
+
+  To add a single track, use `add_track_to_queue/6`.
+  """
+  @spec add_to_queue(GenServer.server(), term(), term(), term(), add_criteria()) :: result()
+  def add_to_queue(conn, pid, source_id, container_id, action \\ :add_to_end)
+      when action in @add_criteria do
+    call(conn, "browse/add_to_queue", %{
+      "pid" => pid,
+      "sid" => source_id,
+      "cid" => container_id,
+      "aid" => @add_criteria_ids[action]
+    })
+  end
+
+  @doc """
+  Adds a saved HEOS playlist to a player's queue.
+
+  Shorthand for `add_to_queue(conn, pid, 1025, playlist_id, action)`; useful
+  when rebuilding a playlist to add tracks to it. `action` accepts the same
+  values as `add_to_queue/5`.
+  """
+  @spec add_playlist_to_queue(GenServer.server(), term(), term(), add_criteria()) :: result()
+  def add_playlist_to_queue(conn, pid, playlist_id, action \\ :add_to_end)
+      when action in @add_criteria do
+    add_to_queue(conn, pid, @playlists_source_id, playlist_id, action)
+  end
+
+  @doc """
+  Adds a single track to a player's queue.
+
+  `source_id`, `container_id` and `media_id` are the `sid`, `cid` and `mid`
+  values returned when browsing or searching the track's source. `action`
+  accepts the same values as `add_to_queue/5`.
+  """
+  @spec add_track_to_queue(GenServer.server(), term(), term(), term(), term(), add_criteria()) ::
+          result()
+  def add_track_to_queue(conn, pid, source_id, container_id, media_id, action \\ :add_to_end)
+      when action in @add_criteria do
+    call(conn, "browse/add_to_queue", %{
+      "pid" => pid,
+      "sid" => source_id,
+      "cid" => container_id,
+      "mid" => media_id,
+      "aid" => @add_criteria_ids[action]
+    })
+  end
+
+  @doc """
+  Removes one or more items from a player's queue.
+
+  `queue_ids` may be a single queue id, a list of ids, or a comma-separated
+  string. Queue ids come from `get_queue/2`.
+  """
+  @spec remove_from_queue(GenServer.server(), term(), term() | [term()]) :: result()
+  def remove_from_queue(conn, pid, queue_ids) do
+    call(conn, "player/remove_from_queue", %{"pid" => pid, "qid" => join_ids(queue_ids)})
+  end
+
+  @doc "Clears a player's queue."
+  @spec clear_queue(GenServer.server(), term()) :: result()
+  def clear_queue(conn, pid), do: call(conn, "player/clear_queue", %{"pid" => pid})
+
+  @doc """
+  Saves a player's current queue as a new HEOS playlist.
+
+  `name` may be up to 128 characters. HEOS always creates a new playlist and
+  cannot overwrite an existing one, so to add tracks to an existing playlist
+  rebuild it in the queue (`add_to_queue/5` or `add_track_to_queue/6`), save it
+  under a new name and delete the old playlist with `delete_playlist/2`.
+  Playlists require a signed-in HEOS account.
+  """
+  @spec save_queue(GenServer.server(), term(), String.t()) :: result()
+  def save_queue(conn, pid, name) when is_binary(name) do
+    call(conn, "player/save_queue", %{"pid" => pid, "name" => name})
+  end
+
+  @doc """
+  Returns the HEOS playlists of the signed-in account.
+
+  Each item includes `"name"`, `"cid"` and `"playable"` fields; the `"cid"` is
+  the playlist id used by `get_playlist/2`, `rename_playlist/3`,
+  `delete_playlist/2` and `add_to_queue/5`.
+  """
+  @spec get_playlists(GenServer.server()) :: result()
+  def get_playlists(conn) do
+    call(conn, "browse/browse", %{"sid" => @playlists_source_id})
+  end
+
+  @doc """
+  Returns the contents (tracks) of a HEOS playlist.
+
+  HEOS returns at most 50–100 items per browse; when the payload's
+  `"returned"` is smaller than `"count"`, request further pages with
+  `call/3` and a `"range" => "start,end"` attribute.
+  """
+  @spec get_playlist(GenServer.server(), term()) :: result()
+  def get_playlist(conn, playlist_id) do
+    call(conn, "browse/browse", %{
+      "sid" => @playlists_source_id,
+      "cid" => playlist_id
+    })
+  end
+
+  @doc "Renames a HEOS playlist. `name` may be up to 128 characters."
+  @spec rename_playlist(GenServer.server(), term(), String.t()) :: result()
+  def rename_playlist(conn, playlist_id, name) when is_binary(name) do
+    call(conn, "browse/rename_playlist", %{
+      "sid" => @playlists_source_id,
+      "cid" => playlist_id,
+      "name" => name
+    })
+  end
+
+  @doc """
+  Deletes a HEOS playlist.
+
+  This is permanent, and `save_queue/3` cannot overwrite an existing playlist.
+  """
+  @spec delete_playlist(GenServer.server(), term()) :: result()
+  def delete_playlist(conn, playlist_id) do
+    call(conn, "browse/delete_playlist", %{
+      "sid" => @playlists_source_id,
+      "cid" => playlist_id
+    })
+  end
+
   @doc "Returns all groups in the system."
   @spec get_groups(GenServer.server()) :: result()
   def get_groups(conn), do: call(conn, "group/get_groups")
@@ -360,6 +500,9 @@ defmodule Droom.HEOS do
   end
 
   defp pad_two(number), do: String.pad_leading(Integer.to_string(number), 2, "0")
+
+  defp join_ids(ids) when is_list(ids), do: Enum.map_join(ids, ",", &to_string/1)
+  defp join_ids(id), do: to_string(id)
 
   defp enable_change_events(conn) do
     case register_for_change_events(conn) do

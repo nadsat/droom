@@ -184,7 +184,9 @@ defmodule Droom.Test.MockHEOS do
 
   defp encode(json), do: Jason.encode!(json, pretty: true) <> "\r\n\r\n"
 
-  defp payload(path, _command) do
+  defp payload(path, command) do
+    {_path, params} = split_command(command)
+
     case path do
       "player/get_players" ->
         [player(1, "Kitchen"), player(2, "Living Room")]
@@ -225,6 +227,9 @@ defmodule Droom.Test.MockHEOS do
           }
         ]
 
+      "browse/browse" ->
+        browse_payload(params)
+
       "browse/get_containers" ->
         [
           %{
@@ -238,6 +243,28 @@ defmodule Droom.Test.MockHEOS do
         nil
     end
   end
+
+  defp browse_payload(%{"sid" => "1025", "cid" => cid}) do
+    [
+      %{
+        "name" => "Test Song",
+        "type" => "song",
+        "mid" => "song-1",
+        "cid" => cid,
+        "album" => "Test Album",
+        "artist" => "Test Artist"
+      }
+    ]
+  end
+
+  defp browse_payload(%{"sid" => "1025"}) do
+    [
+      %{"name" => "Road Trip", "type" => "playlist", "cid" => "pl-1", "playable" => "yes"},
+      %{"name" => "Chill", "type" => "playlist", "cid" => "pl-2", "playable" => "yes"}
+    ]
+  end
+
+  defp browse_payload(_params), do: []
 
   defp player(pid, name) do
     %{

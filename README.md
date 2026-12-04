@@ -28,8 +28,12 @@ Commands available on `Droom.HEOS`:
 
   * players — `get_players/1`, `get_player_info/2`, `get_play_state/2`,
     `set_play_state/3`, `play/2`, `pause/2`, `stop/2`, `toggle_play_pause/2`,
-    `next/2`, `prev/2`, `previous/2`, `get_now_playing_media/2`, `get_queue/2`,
-    `play_queue/3`
+    `next/2`, `prev/2`, `previous/2`, `get_now_playing_media/2`
+  * queue — `get_queue/2`, `play_queue/3`, `add_to_queue/5`,
+    `add_track_to_queue/6`, `remove_from_queue/3`, `clear_queue/2`,
+    `save_queue/3`
+  * playlists — `add_playlist_to_queue/4`, `get_playlists/1`, `get_playlist/2`,
+    `rename_playlist/3`, `delete_playlist/2`
   * shuffle/repeat — `get_play_mode/2`, `set_play_mode/4`, `set_shuffle_mode/3`
   * progress — `subscribe_progress/1`, `parse_progress_event/1`,
     `get_progress/1` (UPnP polling fallback)
@@ -84,6 +88,24 @@ Droom.UPnP.RenderingControl.set_volume(conn, 30)
 Droom.HEOS.play(conn, player["pid"])
 {:ok, %{"level" => volume}} = Droom.HEOS.get_volume(conn, player["pid"])
 ```
+
+### Queue and playlists
+
+```elixir
+# sid/cid/mid come from browsing a source
+Droom.HEOS.add_track_to_queue(conn, pid, sid, cid, mid, :add_to_end)
+Droom.HEOS.add_playlist_to_queue(conn, pid, playlist_cid)
+Droom.HEOS.save_queue(conn, pid, "Road Trip")
+
+{:ok, playlists} = Droom.HEOS.get_playlists(conn)
+{:ok, tracks} = Droom.HEOS.get_playlist(conn, playlist_cid)
+Droom.HEOS.rename_playlist(conn, playlist_cid, "New name")
+Droom.HEOS.delete_playlist(conn, playlist_cid)
+```
+
+HEOS cannot add a track to an existing saved playlist. Rebuild it instead:
+load it into the queue, append the track, `save_queue/3` under a new name,
+then delete the old playlist.
 
 ### Progress and seeking
 
